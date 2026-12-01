@@ -162,15 +162,27 @@ extension MenuBarItemManager {
 
         // kCGWindowIsOnscreen is about Spaces, not displays; Tahoe reports it
         // true for parked items. The parked lane wins over a left display.
-        guard
-            let parkedLaneYRange,
-            let controlDividerX,
-            parkedLaneYRange.contains(bounds.midY),
-            bounds.maxX <= controlDividerX
-        else {
-            return .invalid
+        if let parkedLaneYRange,
+           let controlDividerX,
+           parkedLaneYRange.contains(bounds.midY),
+           bounds.maxX <= controlDividerX
+        {
+            return .parked
         }
-        return .parked
+
+        // macOS can clear kCGWindowIsOnscreen on a visible-section item when the
+        // notch or a wide app menu crowds it, while keeping its frame on the
+        // selected display's menu bar.
+        if !bounds.isEmpty,
+           let parkedLaneYRange,
+           parkedLaneYRange.contains(bounds.midY),
+           let physicalDisplay = displays.first(where: { $0.bounds.contains(center) }),
+           physicalDisplay.id == selectedDisplayID
+        {
+            return .selectedDisplay
+        }
+
+        return .invalid
     }
 
     /// Classifies a horizontal menu-bar path without consulting AppKit.
@@ -504,7 +516,7 @@ extension MenuBarItemManager {
                 return value
             case .otherDisplay, .invalid:
                 MenuBarItemManager.diagLog.warning(
-                    "Move rejected stale or cross-display endpoint geometry for \(endpoint.logString)"
+                    "Move rejected stale or cross-display endpoint geometry for \(endpoint.logString) (bounds=\(NSStringFromRect(endpoint.bounds)), isOnScreen=\(endpoint.isOnScreen), dividerX=\(dividerX), display=\(displayID))"
                 )
                 throw EventError.staleDestination(item)
             }

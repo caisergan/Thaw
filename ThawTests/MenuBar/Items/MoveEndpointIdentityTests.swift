@@ -202,4 +202,81 @@ struct MoveEndpointIdentityTests {
             controlDividerX: 1400
         ) == .otherDisplay(left))
     }
+
+    @Test("An occluded item on the selected display's menu bar remains addressable")
+    func occludedVisibleItemOnSelectedDisplayStaysAddressable() {
+        let selected: CGDirectDisplayID = 1
+        let displays = [
+            MenuBarItemManager.MoveDisplayGeometry(
+                id: selected,
+                bounds: CGRect(x: 0, y: 0, width: 1512, height: 982)
+            ),
+        ]
+        let crowdedNearNotch = CGRect(x: 868, y: 0, width: 90, height: 33)
+
+        #expect(MenuBarItemManager.moveEndpointDisposition(
+            bounds: crowdedNearNotch,
+            isOnScreen: false,
+            selectedDisplayID: selected,
+            displays: displays,
+            parkedLaneYRange: 0 ... 33,
+            controlDividerX: 868
+        ) == .selectedDisplay)
+    }
+
+    @Test("Off-screen windows outside the selected display's menu bar remain invalid or parked")
+    func occludedItemOutsideSelectedMenuBarStaysInvalidOrParked() {
+        let selected: CGDirectDisplayID = 1
+        let right: CGDirectDisplayID = 2
+        let displays = [
+            MenuBarItemManager.MoveDisplayGeometry(
+                id: selected,
+                bounds: CGRect(x: 0, y: 0, width: 1512, height: 982)
+            ),
+            MenuBarItemManager.MoveDisplayGeometry(
+                id: right,
+                bounds: CGRect(x: 1512, y: 0, width: 2560, height: 1440)
+            ),
+        ]
+
+        // Off-screen window on another display to the right of the selected one.
+        #expect(MenuBarItemManager.moveEndpointDisposition(
+            bounds: CGRect(x: 1800, y: 0, width: 40, height: 33),
+            isOnScreen: false,
+            selectedDisplayID: selected,
+            displays: displays,
+            parkedLaneYRange: 0 ... 33,
+            controlDividerX: 868
+        ) == .invalid)
+
+        // Off-screen window on the selected display below the menu bar lane.
+        #expect(MenuBarItemManager.moveEndpointDisposition(
+            bounds: CGRect(x: 868, y: 200, width: 90, height: 33),
+            isOnScreen: false,
+            selectedDisplayID: selected,
+            displays: displays,
+            parkedLaneYRange: 0 ... 33,
+            controlDividerX: 868
+        ) == .invalid)
+
+        // Degenerate empty-bounds window right of the divider on the selected display's menu bar.
+        #expect(MenuBarItemManager.moveEndpointDisposition(
+            bounds: CGRect(x: 900, y: 0, width: 0, height: 0),
+            isOnScreen: false,
+            selectedDisplayID: selected,
+            displays: displays,
+            parkedLaneYRange: 0 ... 33,
+            controlDividerX: 868
+        ) == .invalid)
+
+        // Occluded item still left of the hidden divider stays parked.
+        #expect(MenuBarItemManager.moveEndpointDisposition(
+            bounds: CGRect(x: 500, y: 0, width: 40, height: 33),
+            isOnScreen: false,
+            selectedDisplayID: selected,
+            displays: displays,
+            parkedLaneYRange: 0 ... 33,
+            controlDividerX: 868
+        ) == .parked)
+    }
 }

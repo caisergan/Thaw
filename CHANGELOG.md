@@ -28,6 +28,7 @@ the items under New and Fixed.
 
 - Rehiding an item while the mouse was moving could leave the pointer in the top-left corner of the screen, under the Apple menu.
 - **A hidden item you open no longer stays in the menu bar for good.** macOS could finish moving the item just after Thaw decided the move had failed. Thaw then forgot to hide the item again and later saved it as visible.
+- **Hidden items crowded near the notch no longer get stuck visible.** When macOS hid a newly revealed item near the notch, Thaw treated its coordinates as invalid and could not move it back, and clicking the item a second time cleared its pending hide record.
 
 ## [2.1.0] - 2026-10-14
 **macOS 26 only**

@@ -598,4 +598,92 @@ struct PlanPendingMoveTests {
 
         #expect(decision == .clearEntry)
     }
+
+    @Test("A repeat failed show keeps pre-existing pending rehide records even without movement")
+    func repeatFailedShowKeepsPreExistingPendingRelocation() {
+        let visibleOrigin = CGPoint(x: 868, y: 0)
+        #expect(PendingLedger.keepsRehideRecordsAfterFailedShow(
+            moveMayStillLand: false,
+            preMoveOrigin: visibleOrigin,
+            currentOrigin: visibleOrigin,
+            hadPendingRelocation: true,
+            hiddenDividerMaxX: 868
+        ))
+        #expect(PendingLedger.keepsRehideRecordsAfterFailedShow(
+            moveMayStillLand: false,
+            preMoveOrigin: parkedOrigin,
+            currentOrigin: parkedOrigin,
+            hadPendingRelocation: true,
+            hiddenDividerMaxX: 868
+        ))
+    }
+
+    @Test("A failed show of an item already right of the hidden divider keeps rehide records")
+    func failedShowAlreadyRightOfDividerKeepsRecords() {
+        let visibleOrigin = CGPoint(x: 868, y: 0)
+        #expect(PendingLedger.keepsRehideRecordsAfterFailedShow(
+            moveMayStillLand: false,
+            preMoveOrigin: visibleOrigin,
+            currentOrigin: visibleOrigin,
+            hadPendingRelocation: false,
+            hiddenDividerMaxX: 868
+        ))
+    }
+
+    @Test("A failed show of an item still left of the divider with no prior pending record drops records")
+    func failedShowStillLeftOfDividerWithoutPriorPendingDropsRecords() {
+        #expect(!PendingLedger.keepsRehideRecordsAfterFailedShow(
+            moveMayStillLand: false,
+            preMoveOrigin: parkedOrigin,
+            currentOrigin: parkedOrigin,
+            hadPendingRelocation: false,
+            hiddenDividerMaxX: 868
+        ))
+    }
+
+    @Test("An existing non-visible pending section wins over a visible cache reading")
+    func effectiveShowSectionPreservesPendingHiddenSection() {
+        #expect(PendingLedger.effectiveShowSection(
+            cachedSection: .visible,
+            existingPendingSection: .hidden
+        ) == .hidden)
+        #expect(PendingLedger.effectiveShowSection(
+            cachedSection: .visible,
+            existingPendingSection: .alwaysHidden
+        ) == .alwaysHidden)
+        #expect(PendingLedger.effectiveShowSection(
+            cachedSection: .alwaysHidden,
+            existingPendingSection: nil
+        ) == .alwaysHidden)
+        #expect(PendingLedger.effectiveShowSection(
+            cachedSection: nil,
+            existingPendingSection: nil
+        ) == .hidden)
+        #expect(PendingLedger.effectiveShowSection(
+            cachedSection: .hidden,
+            existingPendingSection: .visible
+        ) == .hidden)
+    }
+
+    @Test("A repeat temporary show keeps the earlier return-destination anchor")
+    func resolvedReturnDestinationRecordPreservesPriorAnchor() {
+        let existing = ["neighbor": "dev.usemono.gpui:Item-0", "position": "left"]
+        let fresh = ["neighbor": "com.example.other:Item-0", "position": "right"]
+
+        #expect(PendingLedger.resolvedReturnDestinationRecord(
+            hadPendingRelocation: true,
+            existing: existing,
+            fresh: fresh
+        ) == existing)
+        #expect(PendingLedger.resolvedReturnDestinationRecord(
+            hadPendingRelocation: true,
+            existing: nil,
+            fresh: fresh
+        ) == fresh)
+        #expect(PendingLedger.resolvedReturnDestinationRecord(
+            hadPendingRelocation: false,
+            existing: existing,
+            fresh: fresh
+        ) == fresh)
+    }
 }

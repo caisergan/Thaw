@@ -77,21 +77,70 @@ nonisolated enum PendingLedger {
 
     // MARK: - Planner
 
+    /// Resolves the section a temporary show must return the item to.
+    ///
+    /// A repeat show of an already-displaced item can read `.visible` from a
+    /// newer cache pass while the item still carries a pending relocation back
+    /// to a hidden section. The existing non-visible pending section wins.
+    static nonisolated func effectiveShowSection(
+        cachedSection: MenuBarSection.Name?,
+        existingPendingSection: MenuBarSection.Name?
+    ) -> MenuBarSection.Name {
+        if let existingPendingSection, existingPendingSection != .visible {
+            return existingPendingSection
+        }
+        return cachedSection ?? .hidden
+    }
+
+    /// Chooses the return-destination anchor to persist for a temporary show.
+    ///
+    /// When the item already had a pending relocation from an earlier displaced
+    /// show, keep its original hidden-section neighbor instead of replacing it
+    /// with one computed from the item's displaced position.
+    static nonisolated func resolvedReturnDestinationRecord(
+        hadPendingRelocation: Bool,
+        existing: [String: String]?,
+        fresh: [String: String]
+    ) -> [String: String] {
+        if hadPendingRelocation, let existing {
+            return existing
+        }
+        return fresh
+    }
+
     /// Whether a temporary show whose move threw keeps the item's rehide records.
     ///
     /// A reverted drop can still land after the verdict, so its reading of the
-    /// origin proves nothing. Keeping the records costs little, because the planner
-    /// clears them for an item that stayed hidden. Dropping them strands a late
-    /// landing in the visible section, and the next save makes that slot permanent.
+    /// origin proves nothing. A repeat show of an item that already had a
+    /// pending relocation or already sits right of the hidden divider must also
+    /// keep its records, because a failure in place leaves the origins equal
+    /// while the item remains visible. Keeping the records costs little, because
+    /// the planner clears them for an item that stayed hidden. Dropping them
+    /// strands the item in the visible section, and the next save makes that
+    /// slot permanent.
     ///
     /// Any nil origin counts as moved, the safe side. The explicit nil checks matter
     /// because `nil != nil` is false.
     static nonisolated func keepsRehideRecordsAfterFailedShow(
         moveMayStillLand: Bool,
         preMoveOrigin: CGPoint?,
-        currentOrigin: CGPoint?
+        currentOrigin: CGPoint?,
+        hadPendingRelocation: Bool = false,
+        hiddenDividerMaxX: CGFloat? = nil
     ) -> Bool {
-        moveMayStillLand || currentOrigin == nil || preMoveOrigin == nil || currentOrigin != preMoveOrigin
+        if hadPendingRelocation || moveMayStillLand {
+            return true
+        }
+        guard let preMoveOrigin, let currentOrigin else {
+            return true
+        }
+        if currentOrigin != preMoveOrigin {
+            return true
+        }
+        if let hiddenDividerMaxX, currentOrigin.x >= hiddenDividerMaxX {
+            return true
+        }
+        return false
     }
 
     /// Computes the next pending-relocation decision for a single entry.
