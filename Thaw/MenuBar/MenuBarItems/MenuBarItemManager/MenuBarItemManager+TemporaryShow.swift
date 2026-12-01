@@ -433,7 +433,7 @@ extension MenuBarItemManager {
 
         // Resolve against the caller's cache snapshot, before the item is
         // re-mapped to a fresh tag below.
-        let originalSection = itemCache.address(for: item.tag)?.section ?? .hidden
+        let cachedSection = itemCache.address(for: item.tag)?.section
 
         // Rehide earlier items first so stale contexts don't accumulate.
         if !temporarilyShownItemContexts.isEmpty {
@@ -476,6 +476,14 @@ extension MenuBarItemManager {
             item = remappedItem
         }
         let tagIdentifier = item.tag.tagIdentifier
+        let existingPendingSection: MenuBarSection.Name? = pendingRelocations[tagIdentifier].flatMap { raw in
+            parseWaitForRelaunch(raw)?.section ?? sectionName(for: raw)
+        }
+        let hadPendingRelocation = existingPendingSection != nil && existingPendingSection != .visible
+        let originalSection = PendingLedger.effectiveShowSection(
+            cachedSection: cachedSection,
+            existingPendingSection: existingPendingSection
+        )
 
         guard let returnInfo = getReturnDestination(for: item, in: items, section: originalSection) else {
             MenuBarItemManager.diagLog.error("No return destination for \(item.logString) on display \(resolvedDisplayID)")
@@ -505,10 +513,15 @@ extension MenuBarItemManager {
         case .leftOfItem: "left"
         case .rightOfItem: "right"
         }
-        let returnDestinationRecord = [
+        let freshReturnDestinationRecord = [
             "neighbor": neighborTag.tagIdentifier,
             "position": position,
         ]
+        let returnDestinationRecord = PendingLedger.resolvedReturnDestinationRecord(
+            hadPendingRelocation: hadPendingRelocation,
+            existing: pendingReturnDestinations[tagIdentifier],
+            fresh: freshReturnDestinationRecord
+        )
         pendingReturnDestinations[tagIdentifier] = returnDestinationRecord
         persistPendingRelocations()
 
@@ -537,8 +550,14 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.error("Error showing item: \(error)")
 
             // itemCache is a pre-move snapshot, so compare live bounds with the
-            // captured origin instead.
+            // captured origin and the hidden divider's trailing edge instead.
             let currentOrigin = Bridging.getWindowBounds(for: item.windowID)?.origin
+            let hiddenDividerWindowID = appState.menuBarManager
+                .controlItem(withName: .hidden)?.window
+                .flatMap { Self.windowServerID(windowNumber: $0.windowNumber) }
+                ?? items.first(matching: .hiddenControlItem)?.windowID
+            let hiddenDividerMaxX = hiddenDividerWindowID.flatMap { Bridging.getWindowBounds(for: $0)?.maxX }
+                ?? items.first(matching: .hiddenControlItem)?.bounds.maxX
             var moveMayStillLand = false
             if case EventError.dropReverted = error {
                 moveMayStillLand = true
@@ -547,10 +566,13 @@ extension MenuBarItemManager {
             if PendingLedger.keepsRehideRecordsAfterFailedShow(
                 moveMayStillLand: moveMayStillLand,
                 preMoveOrigin: preMoveOrigin,
-                currentOrigin: currentOrigin
+                currentOrigin: currentOrigin,
+                hadPendingRelocation: hadPendingRelocation,
+                hiddenDividerMaxX: hiddenDividerMaxX
             ) {
                 MenuBarItemManager.diagLog.warning("move() threw but item \(item.logString) may have left \(originalSection); preserving pending rehide metadata")
                 // Re-assert in case a guard exit above skipped the write.
+                pendingRelocations[tagIdentifier] = sectionKey(for: originalSection)
                 pendingReturnDestinations[tagIdentifier] = returnDestinationRecord
                 persistPendingRelocations()
             } else {
