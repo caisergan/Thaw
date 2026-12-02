@@ -487,6 +487,14 @@ extension MenuBarItemManager {
 
         guard let returnInfo = getReturnDestination(for: item, in: items, section: originalSection) else {
             MenuBarItemManager.diagLog.error("No return destination for \(item.logString) on display \(resolvedDisplayID)")
+            if ItemCacheRefreshPolicy.shouldRefreshCacheAfterMissingTemporaryShowTarget(
+                itemTag: item.tag,
+                liveItems: items
+            ) {
+                Task { [weak self] in
+                    await self?.cacheItemsIfNeeded()
+                }
+            }
             return .showFailed
         }
 

@@ -12,6 +12,11 @@ import Cocoa
 
 extension MenuBarItemManager {
     /// Caches the items without checking the control item order.
+    ///
+    /// Returns true when the pass is accepted and `itemCache` matches the
+    /// current reading, or false when the pass is discarded to keep the
+    /// last-known-good cache.
+    @discardableResult
     func uncheckedCacheItems(
         items: [MenuBarItem],
         controlItems: ControlItemPair,
@@ -20,8 +25,8 @@ extension MenuBarItemManager {
         suppressSavedOrderPersistence: Bool,
         forcePersistSavedOrder: Bool,
         snapshotIsCurrent: () -> Bool
-    ) async {
-        guard snapshotIsCurrent() else { return }
+    ) async -> Bool {
+        guard snapshotIsCurrent() else { return false }
         MenuBarItemManager.diagLog.debug("uncheckedCacheItems: processing \(items.count) items for caching")
         var context = CacheContext(controlItems: controlItems, displayID: displayID)
 
@@ -114,11 +119,11 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug(
                 "Not updating menu bar item cache: \(section.logString) is mid expand/collapse, keeping last-known-good cache"
             )
-            return
+            return false
         }
 
         // midTransitionSection can suspend while a user move makes this reading obsolete.
-        guard snapshotIsCurrent() else { return }
+        guard snapshotIsCurrent() else { return false }
 
         // Without the always-hidden divider, findSection folds always-hidden into
         // hidden; persisting that made #849 permanent.
@@ -154,7 +159,7 @@ extension MenuBarItemManager {
                managedItemCount: context.cache.managedItems.count(where: { !$0.isControlItem })
            )
         {
-            return
+            return false
         }
 
         guard Self.shouldEvaluateSavedOrderPersistence(
@@ -164,7 +169,7 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug("Not updating menu bar item cache, as items haven't changed")
             // Still counts: settling's early exit needs these stable no-op reads.
             completedCacheCycles += 1
-            return
+            return true
         }
 
         // Read before it's overwritten: the save gate checks for a display change (#958).
@@ -259,7 +264,7 @@ extension MenuBarItemManager {
             }
         } else if suppressSavedOrderPersistence {
             MenuBarItemManager.diagLog.warning(
-                "Skipping saveSectionOrder; this cache refresh follows a failed automatic move attempt"
+                "Skipping saveSectionOrder; saved-order persistence is suppressed for this cache refresh"
             )
         } else if !context.controlItems.canRepositionControlItems {
             MenuBarItemManager.diagLog.warning(
@@ -300,6 +305,7 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug("Updated menu bar item cache: visible=\(context.cache[.visible].count), hidden=\(context.cache[.hidden].count), alwaysHidden=\(context.cache[.alwaysHidden].count)")
         }
         completedCacheCycles += 1
+        return true
     }
 
     /// A validated Layout-editor move may already have published its geometry,

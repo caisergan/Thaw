@@ -239,8 +239,8 @@ extension MenuBarItemManager {
 
     /// Re-applies the saved layout through applyProfileLayout with source .savedOrder.
     ///
-    /// Returns true if dispatched; the apply drives its own recache, so the
-    /// caller should stop its cycle. False when an entry guard rejects it.
+    /// Returns the apply outcome so the caller knows whether a deferred refresh
+    /// will publish the cache or whether the caller should publish now.
     func applySavedLayout(
         items: [MenuBarItem],
         previousCycle: PreviousCacheCycle,
@@ -249,39 +249,45 @@ extension MenuBarItemManager {
         bypassMoveCooldown: Bool = false,
         resolvedIdentitiesOnly: Bool = false,
         shouldBegin: (@MainActor () -> Bool)? = nil
-    ) async -> Bool {
+    ) async -> ItemCacheRefreshPolicy.SavedLayoutApplyResult {
         guard shouldBegin?() ?? true else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping superseded cache snapshot")
-            return false
+            return .notDispatched(.cancelled)
         }
         // Each guard logs a distinct reason for bug reports. Cheap checks first.
         guard !savedSectionOrder.isEmpty else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, savedSectionOrder is empty")
-            return false
+            return .notDispatched(.skipped)
+        }
+        let automaticArrangementEnabled = (Defaults.object(forKey: .automaticArrangementEnabled) as? Bool)
+            ?? Defaults.DefaultValue.automaticArrangementEnabled
+        guard automaticArrangementEnabled else {
+            MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, automaticArrangementEnabled is false")
+            return .notDispatched(.skipped)
         }
         guard controlItems.canRepositionControlItems else {
             MenuBarItemManager.diagLog.debug(
                 "applySavedLayout: skipping for provisional AX-frame correlation"
             )
-            return false
+            return .notDispatched(.skipped)
         }
         guard !suppressNextNewLeftmostItemRelocation else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, suppressNextNewLeftmostItemRelocation armed")
-            return false
+            return .notDispatched(.skipped)
         }
         guard !isApplyingProfileLayout else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, profile apply in flight")
-            return false
+            return .notDispatched(.skipped)
         }
         // Prevents cascading re-applies when many apps relaunch together.
         // The launch restore bypasses it: its own chain just stamped it and there's no retry (#881).
         guard bypassMoveCooldown || !lastMoveOperationOccurred(within: .seconds(5)) else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, within 5s move cooldown")
-            return false
+            return .notDispatched(.skipped)
         }
         // Not bypassable: this reads the history of unfinished applies.
         guard isAutomaticBulkApplyPermitted(caller: "applySavedLayout") else {
-            return false
+            return .notDispatched(.skipped)
         }
 
         // Change gate, since this runs every tick. Two signals pass it:
@@ -324,7 +330,7 @@ extension MenuBarItemManager {
         }
         guard windowIDsChanged || layoutDiverged else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, no windowID change and saved layout matches current")
-            return false
+            return .notDispatched(.skipped)
         }
         // Control Center at or left of the notch is a stale position from a
         // display reconnect or widget churn. Applying against it throws the
@@ -339,7 +345,7 @@ extension MenuBarItemManager {
                 MenuBarItemManager.diagLog.debug(
                     "applySavedLayout: skipping, menu bar geometry not settled (rightBoundary=\(rightBoundary), notch.maxX=\(notch.maxX))"
                 )
-                return false
+                return .notDispatched(.deferred)
             }
         }
         // Discard the arm so it can't confirm a later, unrelated cycle.
@@ -353,7 +359,7 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.info(
                 "applySavedLayout: skipping, \(unresolvedSourcePIDCount)/\(items.count) items have unresolved sourcePIDs (XPC resolution likely failed)"
             )
-            return false
+            return .notDispatched(.deferred)
         }
 
         // A synthetic Cmd-drag would tear down an open menu. The gate stays armed.
@@ -362,11 +368,11 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug(
                 "applySavedLayout: skipping, a user move superseded the snapshot during the menu check"
             )
-            return false
+            return .notDispatched(.cancelled)
         }
         if menuIsOpen {
             MenuBarItemManager.diagLog.info("applySavedLayout: skipping, a menu bar item menu is open")
-            return false
+            return .notDispatched(.deferred)
         }
 
         // Skip if no saved item is present. Base-identifier matches count only
@@ -378,7 +384,7 @@ extension MenuBarItemManager {
             || !Set(sectionLookup.unambiguousBase.keys).isDisjoint(with: currentBaseIdentifiers)
         else {
             MenuBarItemManager.diagLog.debug("applySavedLayout: skipping, no saved items currently present")
-            return false
+            return .notDispatched(.skipped)
         }
 
         // Under resolvedIdentitiesOnly, unidentified items are left untouched;
@@ -395,7 +401,7 @@ extension MenuBarItemManager {
                 MenuBarItemManager.diagLog.debug(
                     "applySavedLayout: skipping, no saved items have resolved identities yet"
                 )
-                return false
+                return .notDispatched(.skipped)
             }
         } else {
             effectiveSavedOrder = savedSectionOrder
@@ -412,7 +418,7 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug(
                 "applySavedLayout: skipping, every saved item is currently trigger-controlled"
             )
-            return false
+            return .notDispatched(.skipped)
         }
 
         var itemSectionMap = [String: String]()
@@ -457,7 +463,7 @@ extension MenuBarItemManager {
                 controlItems: controlItems,
                 items: items
             )
-            return false
+            return .notDispatched(.deferred)
         }
 
         // Divider-order gate (#1027), same as the profile path.
@@ -479,7 +485,7 @@ extension MenuBarItemManager {
                 controlItems: controlItems,
                 items: items
             )
-            return false
+            return .notDispatched(.deferred)
         }
 
         // Display-spread gate: macOS migrates windows between displays async, and
@@ -495,7 +501,7 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.warning(
                 "applySavedLayout: skipping (\(trigger)); menu bar items span multiple displays (relocation in progress)"
             )
-            return false
+            return .notDispatched(.deferred)
         }
 
         MenuBarItemManager.diagLog.info("applySavedLayout: dispatching bulk apply (\(trigger))")
@@ -504,14 +510,14 @@ extension MenuBarItemManager {
             MenuBarItemManager.diagLog.debug(
                 "applySavedLayout: skipping, a user move superseded the snapshot before dispatch"
             )
-            return false
+            return .notDispatched(.cancelled)
         }
 
         // Pinning comes from existing state; savedSectionOrder has none.
         // resolvedIdentitiesOnly doubles as duringSettling: its gate-holding caller
         // can't survive Phase 0's settling wait (#943).
         guard let batchLease = beginLayoutBatch(.savedRestore) else {
-            return false
+            return .notDispatched(.deferred)
         }
         defer { finishLayoutBatch(batchLease) }
 
@@ -521,7 +527,7 @@ extension MenuBarItemManager {
         // sorted concealed-section order this apply instead of relaxing it.
         let enforceConcealed = enforceConcealedSectionOrderOnNextSavedApply
         enforceConcealedSectionOrderOnNextSavedApply = false
-        await applyProfileLayout(
+        let outcome = await applyProfileLayout(
             ProfileLayoutSpec(
                 pinnedHidden: pinnedHiddenBundleIDs,
                 pinnedAlwaysHidden: pinnedAlwaysHiddenBundleIDs,
@@ -563,6 +569,6 @@ extension MenuBarItemManager {
                 )
             }
         }
-        return true
+        return .dispatched(outcome)
     }
 }

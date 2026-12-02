@@ -61,10 +61,17 @@ extension MenuBarItemManager {
         let rawWindowIDs = Bridging.getMenuBarWindowList(option: [.itemsOnly, .activeSpace])
         // Known clones don't count as changes. A new clone costs one recache.
         let cloneIDs = cacheActor.cachedCloneWindowIDs
-        let itemWindowIDs = cloneIDs.isEmpty
-            ? rawWindowIDs
-            : rawWindowIDs.filter { !cloneIDs.contains($0) }
         let cachedIDs = cacheActor.cachedItemWindowIDs
+        let managedNonControlWindowIDs = itemCache.managedItems.compactMap { item in
+            item.isControlItem ? nil : item.windowID
+        }
+        let decision = ItemCacheRefreshPolicy.refreshTrigger(
+            rawWindowIDs: rawWindowIDs,
+            cachedCloneWindowIDs: cloneIDs,
+            cachedItemWindowIDs: cachedIDs,
+            managedNonControlWindowIDs: managedNonControlWindowIDs
+        )
+        let itemWindowIDs = decision.filteredWindowIDs
 
         // During a Space switch the .activeSpace filter can match the outgoing
         // space and return nothing. Treating that as real blinks the editor (#851).
@@ -75,7 +82,7 @@ extension MenuBarItemManager {
             return
         }
 
-        if cachedIDs != itemWindowIDs {
+        if let trigger = decision.trigger {
             // Failing lookups leave the snapshot uncommitted, so this fires every
             // poll (#933). Back off; each real attempt logs the streak.
             if let backoff = Self.controlItemLookupRetryBackoff(
@@ -86,7 +93,16 @@ extension MenuBarItemManager {
             {
                 return
             }
-            MenuBarItemManager.diagLog.debug("cacheItemsIfNeeded: window IDs changed (\(cachedIDs.count) cached vs \(itemWindowIDs.count) current), triggering recache")
+            switch trigger {
+            case .windowIDsChanged:
+                MenuBarItemManager.diagLog.debug(
+                    "cacheItemsIfNeeded: window IDs changed (\(cachedIDs.count) cached vs \(itemWindowIDs.count) current), triggering recache"
+                )
+            case .staleCachedItems:
+                MenuBarItemManager.diagLog.debug(
+                    "cacheItemsIfNeeded: itemCache holds window IDs absent from the live active-space bar, triggering recache"
+                )
+            }
             await cacheItemsRegardless(itemWindowIDs)
             return
         }
