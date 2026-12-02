@@ -292,8 +292,8 @@ struct SectionGeometryApplyGateTests {
     /// Absent from the current bar: the app-quit signal that advances the change gate immediately.
     private static let departedWindowID: CGWindowID = 999_999
 
-    /// The only `return true` in `applySavedLayout` follows the `applyProfileLayout`
-    /// dispatch, so `false` means the apply was never entered.
+    /// `didDispatchApply` is only true when `applySavedLayout` passes its entry
+    /// guards and invokes `applyProfileLayout`.
     @Test("Collapsed dividers stop the apply before it dispatches", .timeLimit(.minutes(1)))
     func collapsedGeometryBlocksTheApply() async throws {
         try await withScratchDefaults { _ in
@@ -305,16 +305,17 @@ struct SectionGeometryApplyGateTests {
                 alwaysHiddenAt: CGRect(x: -5753, y: 0, width: 10, height: 22)
             )
 
-            let didApply = await manager.applySavedLayout(
+            let result = await manager.applySavedLayout(
                 items: items,
                 previousCycle: .init(windowIDs: [Self.departedWindowID]),
                 controlItems: collapsed
             )
 
             #expect(
-                !didApply,
+                !result.didDispatchApply,
                 "A collapsed hidden section must refuse the bulk apply instead of dragging the misread section"
             )
+            #expect(result.outcome == .deferred)
         }
     }
 
@@ -329,14 +330,14 @@ struct SectionGeometryApplyGateTests {
                 alwaysHiddenAt: CGRect(x: -6000, y: 0, width: 10, height: 22)
             )
 
-            let didApply = await manager.applySavedLayout(
+            let result = await manager.applySavedLayout(
                 items: items,
                 previousCycle: .init(windowIDs: [Self.departedWindowID]),
                 controlItems: healthy
             )
 
             #expect(
-                didApply,
+                result.didDispatchApply,
                 "Healthy divider geometry must still dispatch the bulk apply"
             )
         }
@@ -371,8 +372,30 @@ struct SectionGeometryApplyGateTests {
                 bypassMoveCooldown: true
             )
 
-            #expect(!blocked)
-            #expect(retried)
+            #expect(!blocked.didDispatchApply)
+            #expect(blocked.outcome == .skipped)
+            #expect(retried.didDispatchApply)
+        }
+    }
+
+    @Test("Disabling automatic arrangement skips saved-layout dispatch without blocking cache publish", .timeLimit(.minutes(1)))
+    func disabledAutomaticArrangementSkipsDispatch() async throws {
+        try await withScratchDefaults { store in
+            store.set(false, forKey: Defaults.Key.automaticArrangementEnabled.rawValue)
+            let items = Self.makeItems()
+            let manager = makeManager(savingAllOf: items)
+            let healthy = MenuBarItemManager.ControlItemPair.fixture(
+                hiddenAt: CGRect(x: -5743, y: 0, width: 10, height: 22),
+                alwaysHiddenAt: CGRect(x: -6000, y: 0, width: 10, height: 22)
+            )
+
+            let result = await manager.applySavedLayout(
+                items: items,
+                previousCycle: .init(windowIDs: [Self.departedWindowID]),
+                controlItems: healthy
+            )
+
+            #expect(result == .notDispatched(.skipped))
         }
     }
 

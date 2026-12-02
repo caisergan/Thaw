@@ -421,11 +421,16 @@ extension MenuBarItemManager {
             if let observedControlCenterGeneration {
                 lastObservedControlCenterGeneration = observedControlCenterGeneration
             }
+        }
+
+        let ccGenericWindowIDs = Set(items.filter(\.tag.isControlCenterGenericItem).map(\.windowID))
+        // Commit window IDs only after uncheckedCacheItems publishes itemCache;
+        // an early exit or cancellation must leave the change detector armed.
+        func commitPublishedWindowIDs() {
+            guard controlItems.canRepositionControlItems else { return }
             cacheActor.updateCachedItemWindowIDs(itemWindowIDs)
             cacheActor.updateCachedCloneWindowIDs(cloneWindowIDs.union(ghostWindowIDs))
-            cacheActor.updateCachedControlCenterGenericWindowIDs(
-                Set(items.filter(\.tag.isControlCenterGenericItem).map(\.windowID))
-            )
+            cacheActor.updateCachedControlCenterGenericWindowIDs(ccGenericWindowIDs)
         }
 
         await MainActor.run {
@@ -670,7 +675,7 @@ extension MenuBarItemManager {
         // Settling prevents cascading moves while many apps load at login;
         // a final pass afterwards restores.
         guard !isInStartupSettling else {
-            await uncheckedCacheItems(
+            let published = await uncheckedCacheItems(
                 items: items,
                 controlItems: controlItems,
                 displayID: displayID,
@@ -679,6 +684,10 @@ extension MenuBarItemManager {
                 forcePersistSavedOrder: forcePersistSavedOrder,
                 snapshotIsCurrent: { snapshotIsCurrent("startup cache publish") }
             )
+            if published {
+                commitPublishedWindowIDs()
+            }
+            guard published else { return }
             guard snapshotIsCurrent("after startup cache publish") else { return }
             // So items appearing during settling aren't late arrivals afterwards.
             if !suppressAutomaticMoves, activeProfileLayout != nil {
@@ -696,7 +705,7 @@ extension MenuBarItemManager {
                lastMoveOperationTimestamp == moveTimestampAtGateEntry,
                !didAttemptEarlySavedLayoutApply
             {
-                let didApply = await applySavedLayout(
+                let applyResult = await applySavedLayout(
                     items: items,
                     previousCycle: PreviousCacheCycle(
                         windowIDs: previousWindowIDs,
@@ -712,7 +721,7 @@ extension MenuBarItemManager {
                     }
                 )
                 // Only a real dispatch spends the one attempt.
-                if didApply {
+                if ItemCacheRefreshPolicy.didSpendEarlySavedLayoutAttempt(outcome: applyResult.outcome) {
                     didAttemptEarlySavedLayoutApply = true
                     MenuBarItemManager.diagLog.debug(
                         "cacheItemsRegardless: early saved-layout apply dispatched during settling"
@@ -735,11 +744,12 @@ extension MenuBarItemManager {
         //
         // skipSavedLayoutApply keeps the post-apply refresh from re-entering here.
         // Control Center widgets churn windowIDs, so otherwise it loops forever.
+        var suppressSavedOrderAfterSavedLayoutApply = false
         if !skipSavedLayoutApply,
            !suppressAutomaticMoves,
            lastMoveOperationTimestamp == moveTimestampAtGateEntry
         {
-            let didApplySavedLayout = await applySavedLayout(
+            let applyResult = await applySavedLayout(
                 items: items,
                 previousCycle: PreviousCacheCycle(
                     windowIDs: previousWindowIDs,
@@ -753,8 +763,14 @@ extension MenuBarItemManager {
                     snapshotIsCurrent("saved-layout apply preflight")
                 }
             )
-            if didApplySavedLayout {
+            switch ItemCacheRefreshPolicy.postSavedLayoutApplyAction(
+                outcome: applyResult.outcome,
+                taskCancelled: Task.isCancelled
+            ) {
+            case .stopForDeferredRefresh, .abortWithoutPublish:
                 return
+            case let .publishCurrentPass(suppressPersistence):
+                suppressSavedOrderAfterSavedLayoutApply = suppressPersistence
             }
         } else if !skipSavedLayoutApply,
                   lastMoveOperationTimestamp != moveTimestampAtGateEntry
@@ -764,16 +780,21 @@ extension MenuBarItemManager {
             )
         }
 
+        guard !Task.isCancelled else { return }
         guard snapshotIsCurrent("before cache publish") else { return }
-        await uncheckedCacheItems(
+        let published = await uncheckedCacheItems(
             items: items,
             controlItems: controlItems,
             displayID: displayID,
             suppressAutomaticMoves: suppressAutomaticMoves,
-            suppressSavedOrderPersistence: suppressSavedOrderPersistence,
+            suppressSavedOrderPersistence: suppressSavedOrderPersistence || suppressSavedOrderAfterSavedLayoutApply,
             forcePersistSavedOrder: forcePersistSavedOrder,
             snapshotIsCurrent: { snapshotIsCurrent("cache publish") }
         )
+        if published {
+            commitPublishedWindowIDs()
+        }
+        guard published else { return }
         guard snapshotIsCurrent("after cache publish") else { return }
 
         // The settle-end fast restore resolves nothing and must not overwrite the baseline.

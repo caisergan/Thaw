@@ -323,6 +323,7 @@ extension MenuBarItemManager {
 
     /// Moves items to match a profile's sections and order in a single pass.
     /// Matches per-item identifiers, since Control Center shares one bundle ID.
+    @discardableResult
     func applyProfileLayout(
         _ spec: ProfileLayoutSpec,
         source: ApplySource = .profile,
@@ -330,7 +331,7 @@ extension MenuBarItemManager {
         duringSettling: Bool = false,
         enforceConcealedSectionOrder: Bool = false,
         shouldBegin: (@MainActor () -> Bool)? = nil
-    ) async {
+    ) async -> ItemCacheRefreshPolicy.ProfileApplyOutcome {
         let pinnedHidden = spec.pinnedHidden
         let pinnedAlwaysHidden = spec.pinnedAlwaysHidden
         let rawSectionOrder = spec.sectionOrder
@@ -364,29 +365,29 @@ extension MenuBarItemManager {
                 MenuBarItemManager.diagLog.info(
                     "Profile layout: skipping automatic apply; automaticArrangementEnabled is false (manual arrangement only)"
                 )
-                return
+                return .skipped
             }
             // Also checked here, since every automatic caller funnels through.
             guard isAutomaticBulkApplyPermitted(caller: "Profile layout") else {
-                return
+                return .deferred
             }
             guard await waitForBulkApplyIdleWindow() else {
                 MenuBarItemManager.diagLog.info(
                     "Profile layout: deferring automatic apply because user input stayed active"
                 )
-                return
+                return .deferred
             }
         }
 
         // A newer apply may have cancelled us during the settling wait.
         if Task.isCancelled {
-            return
+            return .cancelled
         }
         guard shouldBegin?() ?? true else {
             MenuBarItemManager.diagLog.info(
                 "applyProfileLayout: skipping automatic apply superseded during its idle wait"
             )
-            return
+            return .cancelled
         }
 
         // MARK: Phase 1: persist state and arm in-flight flags
@@ -414,12 +415,12 @@ extension MenuBarItemManager {
         guard !itemOrder.isEmpty else {
             MenuBarItemManager.diagLog.debug("applyProfileLayout: no item order, skipping")
             concludeProfileApplyWithoutMoves(source: source, items: [])
-            return
+            return .skipped
         }
         guard let appState else {
             MenuBarItemManager.diagLog.error("applyProfileLayout: missing appState")
             clearProfileState(source: source, items: [])
-            return
+            return .deferred
         }
 
         // MARK: Phase 2: discover items, classify sections, build sequences
@@ -449,7 +450,7 @@ extension MenuBarItemManager {
             )
             clearProfileState(source: source, items: items)
             scheduleDeferredCacheRefresh()
-            return
+            return .scheduledDeferredRefresh
         }
 
         // uniqueIdentifier derives from sourcePID, so with most unresolved matching is unreliable.
@@ -459,7 +460,7 @@ extension MenuBarItemManager {
                 "applyProfileLayout: skipping, \(unresolvedSourcePIDCount)/\(items.count) items have unresolved sourcePIDs (XPC resolution likely failed)"
             )
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         // A synthetic Cmd-drag would tear down an open menu (Wi-Fi picker, input methods).
@@ -470,12 +471,12 @@ extension MenuBarItemManager {
             )
             clearProfileState(source: source, items: items)
             scheduleDeferredCacheRefresh()
-            return
+            return .scheduledDeferredRefresh
         }
         if menuIsOpen {
             MenuBarItemManager.diagLog.info("applyProfileLayout: skipping, a menu bar item menu is open")
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         guard var itemsCopy = Optional(items),
@@ -487,7 +488,7 @@ extension MenuBarItemManager {
         else {
             MenuBarItemManager.diagLog.error("applyProfileLayout: missing control items")
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         // Without the always-hidden divider every always-hidden item reads as hidden,
@@ -501,7 +502,7 @@ extension MenuBarItemManager {
                 "applyProfileLayout: skipping, always-hidden divider unresolved while its section is enabled"
             )
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         // AX-frame correlation is fine for reading, not for any drag: every
@@ -513,7 +514,7 @@ extension MenuBarItemManager {
             if case .profile = source {
                 restoreProfileStateAfterAbortedApply(token: applyToken)
             }
-            return
+            return .deferred
         }
 
         // Grouped by section: raw X order interleaves sections and breaks LCS.
@@ -801,7 +802,7 @@ extension MenuBarItemManager {
                 items: items
             )
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         guard shouldBegin?() ?? true else {
@@ -810,7 +811,7 @@ extension MenuBarItemManager {
             )
             clearProfileState(source: source, items: items)
             scheduleDeferredCacheRefresh()
-            return
+            return .scheduledDeferredRefresh
         }
 
         // A user move that wins moveGate between items invalidates the next move.
@@ -867,7 +868,7 @@ extension MenuBarItemManager {
                 items: items
             )
             clearProfileState(source: source, items: items)
-            return
+            return .deferred
         }
 
         // Hide the cursor for the whole apply. Captured in CG space because
@@ -1100,7 +1101,7 @@ extension MenuBarItemManager {
             let allFreshItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: allFreshItems)
-                return
+                return .scheduledDeferredRefresh
             }
             var allFreshItemsCopy = allFreshItems
             guard let freshControl = ControlItemPair(
@@ -1112,7 +1113,7 @@ extension MenuBarItemManager {
                     reason: "control items degraded before moving H_ctrl",
                     items: allFreshItems
                 )
-                return
+                return .scheduledDeferredRefresh
             }
             // CG space, like item bounds; NSScreen frames are flipped.
             let screenFrames = NSScreen.screens.map { CGDisplayBounds($0.displayID) }
@@ -1132,7 +1133,7 @@ extension MenuBarItemManager {
                 // Not a failed apply, so the one retry can verify the fresh divider.
                 clearProfileState(source: source, items: allFreshItems)
                 scheduleDeferredCacheRefresh()
-                return
+                return .scheduledDeferredRefresh
             }
             if shouldMoveHiddenDivider {
                 // A parked anchor fails every retry: AppKit snaps the divider back
@@ -1199,7 +1200,7 @@ extension MenuBarItemManager {
                             } catch {
                                 if case EventError.moveSuperseded = error {
                                     finishSupersededApply(items: allFreshItems)
-                                    return
+                                    return .scheduledDeferredRefresh
                                 }
                                 unenactedMoveCount += 1
                                 // A cancellation says nothing about the divider.
@@ -1315,7 +1316,7 @@ extension MenuBarItemManager {
                     } catch {
                         if case EventError.moveSuperseded = error {
                             finishSupersededApply(items: allFreshItems)
-                            return
+                            return .scheduledDeferredRefresh
                         }
                         unenactedMoveCount += 1
                         // A cancellation says nothing about the item; don't back it off.
@@ -1347,7 +1348,7 @@ extension MenuBarItemManager {
             var postMoveItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: postMoveItems)
-                return
+                return .scheduledDeferredRefresh
             }
             postMoveItems.removeAll(where: \.isSystemClone)
             var postMoveItemsCopy = postMoveItems
@@ -1362,7 +1363,7 @@ extension MenuBarItemManager {
                         reason: "control items degraded to provisional AX-frame correlation after moving H_ctrl",
                         items: postMoveItems
                     )
-                    return
+                    return .scheduledDeferredRefresh
                 }
                 var postMoveContext = CacheContext(
                     controlItems: postMoveControl,
@@ -1413,7 +1414,7 @@ extension MenuBarItemManager {
                 )
                 clearProfileState(source: source, items: postMoveItems)
                 scheduleDeferredCacheRefresh()
-                return
+                return .scheduledDeferredRefresh
             }
         }
 
@@ -1428,7 +1429,7 @@ extension MenuBarItemManager {
             let allFreshItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: allFreshItems)
-                return
+                return .scheduledDeferredRefresh
             }
             var allFreshItemsCopy = allFreshItems
             guard let freshControl = ControlItemPair(
@@ -1441,7 +1442,7 @@ extension MenuBarItemManager {
                     reason: "control items degraded before moving AH_ctrl",
                     items: allFreshItems
                 )
-                return
+                return .scheduledDeferredRefresh
             }
             // Since #991 nil means WindowServer doesn't know the divider at all
             // (torn down or disabled mid-apply), and every move below anchors on it.
@@ -1450,7 +1451,7 @@ extension MenuBarItemManager {
                     reason: "always-hidden divider unresolved before moving AH_ctrl",
                     items: allFreshItems
                 )
-                return
+                return .scheduledDeferredRefresh
             }
 
             // Place AH_ctrl left of the rightmost desired hidden item, or next to
@@ -1494,7 +1495,7 @@ extension MenuBarItemManager {
                 } catch {
                     if case EventError.moveSuperseded = error {
                         finishSupersededApply(items: allFreshItems)
-                        return
+                        return .scheduledDeferredRefresh
                     }
                     unenactedMoveCount += 1
                     MenuBarItemManager.diagLog.error("Profile layout: failed to move AH_ctrl: \(error)")
@@ -1514,7 +1515,7 @@ extension MenuBarItemManager {
             let freshItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: freshItems)
-                return
+                return .scheduledDeferredRefresh
             }
             var freshItemsCopy = freshItems
             if let freshControl = ControlItemPair(
@@ -1527,11 +1528,11 @@ extension MenuBarItemManager {
                         reason: "control items degraded to provisional AX-frame correlation after moving AH_ctrl",
                         items: freshItems
                     )
-                    return
+                    return .scheduledDeferredRefresh
                 }
                 guard let ahItem = freshControl.alwaysHidden else {
                     abandonApply(reason: nil, items: freshItems)
-                    return
+                    return .scheduledDeferredRefresh
                 }
                 var verifyContext = CacheContext(
                     controlItems: freshControl,
@@ -1592,7 +1593,7 @@ extension MenuBarItemManager {
                         } catch {
                             if case EventError.moveSuperseded = error {
                                 finishSupersededApply(items: freshItems)
-                                return
+                                return .scheduledDeferredRefresh
                             }
                             unenactedMoveCount += 1
                             MenuBarItemManager.diagLog.error(
@@ -1635,7 +1636,7 @@ extension MenuBarItemManager {
                         } catch {
                             if case EventError.moveSuperseded = error {
                                 finishSupersededApply(items: freshItems)
-                                return
+                                return .scheduledDeferredRefresh
                             }
                             unenactedMoveCount += 1
                             MenuBarItemManager.diagLog.error(
@@ -1660,7 +1661,7 @@ extension MenuBarItemManager {
             items = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: items)
-                return
+                return .scheduledDeferredRefresh
             }
             var itemsCopy2 = items
             guard let freshControl = ControlItemPair(
@@ -1671,7 +1672,7 @@ extension MenuBarItemManager {
                 MenuBarItemManager.diagLog.error("applyProfileLayout: lost control items after phase 1")
                 // Counts as unenacted: the LCS pass never ran.
                 abandonApply(reason: nil, items: items)
-                return
+                return .scheduledDeferredRefresh
             }
 
             var newContext = CacheContext(
@@ -1731,8 +1732,11 @@ extension MenuBarItemManager {
             // A divider that refused to move counts even with nothing left to plan.
             recordBulkApplyOutcome(unenactedMoveCount: unenactedMoveCount)
             concludeProfileApplyWithoutMoves(source: source, items: items)
+            if case .savedOrder = source, movedCount == 0 {
+                return .completedWithoutMoves
+            }
             scheduleDeferredCacheRefresh()
-            return
+            return .scheduledDeferredRefresh
         }
 
         MenuBarItemManager.diagLog.info(
@@ -1758,7 +1762,7 @@ extension MenuBarItemManager {
             let allFreshItems = await MenuBarItem.getMenuBarItems(option: .activeSpace)
             guard shouldBeginBatchMove() else {
                 finishSupersededApply(items: allFreshItems)
-                return
+                return .scheduledDeferredRefresh
             }
             var freshItemsCopy = allFreshItems
             guard let freshControl = ControlItemPair(
@@ -1817,7 +1821,7 @@ extension MenuBarItemManager {
             } catch {
                 if case EventError.moveSuperseded = error {
                     finishSupersededApply(items: allFreshItems)
-                    return
+                    return .scheduledDeferredRefresh
                 }
                 // Cancelled mid-move: the failure is the newer apply's takeover,
                 // not the item's (#900).
@@ -1869,7 +1873,7 @@ extension MenuBarItemManager {
         // the replacing apply schedule the refresh.
         if Task.isCancelled, case .profile = source {
             restoreProfileStateAfterAbortedApply(token: applyToken)
-            return
+            return .cancelled
         }
         // Cancellation breaks the move loop but still reaches Phase 7.
         if !Task.isCancelled {
@@ -1878,6 +1882,7 @@ extension MenuBarItemManager {
         clearProfileState(source: source, items: items)
 
         scheduleDeferredCacheRefresh()
+        return .scheduledDeferredRefresh
     }
 
     /// The profile's items that have appeared since the last profile sort,

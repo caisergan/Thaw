@@ -1853,12 +1853,14 @@ final class MenuBarItemManager {
         .debounce(for: 1, scheduler: DispatchQueue.main)
         .sink { [weak self] notification in
             guard let self else { return }
-            // So a relaunch doesn't get the dead PID's cached icon.
+            // Prune every exited process, not just the final debounced notification,
+            // so burst exits do not leave dead PIDs with cached fallback icons.
             if let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey]
                 as? NSRunningApplication
             {
                 MenuBarItemIconFallback.forgetIcon(forPID: app.processIdentifier)
             }
+            MenuBarItemIconFallback.forgetIconsForExitedApplications()
             MenuBarItemManager.diagLog.debug("App terminated, refreshing cache")
             Task {
                 await self.cacheItemsIfNeeded()
